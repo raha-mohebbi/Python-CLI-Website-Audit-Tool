@@ -1,5 +1,7 @@
 
 from auditor.crawler import WebsiteCrawler
+from collections import deque
+from unittest.mock import Mock
 
 
 def test_normalize_url():
@@ -42,3 +44,32 @@ def test_extract_links():
         "https://example.com/about",
         "https://example.com/contact",
     ]
+
+
+def test_crawl_honors_max_pages_and_duplicate_urls():
+    crawler = WebsiteCrawler("https://example.com", max_pages=2, max_depth=2)
+
+    response = Mock()
+    response.url = "https://example.com/"
+    response.status_code = 200
+    response.headers = {"Content-Type": "text/html"}
+    response.text = '<a href="/about">About</a><a href="/about#team">Team</a>'
+    response.content = response.text.encode()
+    response.elapsed.total_seconds.return_value = 0.1
+    crawler.session.get = Mock(return_value=response)
+
+    pages = crawler.crawl()
+
+    assert len(pages) == 2
+    assert crawler.session.get.call_count == 2
+
+def test_normalize_default_ports():
+    assert (
+        WebsiteCrawler.normalize_url("http://example.com:80/about")
+        == "http://example.com/about"
+    )
+
+    assert (
+        WebsiteCrawler.normalize_url("https://example.com:443/about")
+        == "https://example.com/about"
+    )

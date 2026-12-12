@@ -33,17 +33,17 @@ class WebsiteCrawler:
     @staticmethod
     def normalize_url(url: str) -> str:
         """Removes fragments and normalizes URLs."""
-
         url, _ = urldefrag(url)
         parsed = urlparse(url)
-
         scheme = parsed.scheme.lower()
         netloc = parsed.netloc.lower()
+        if netloc.endswith(":80") and scheme == "http":
+            netloc = netloc[:-3]
+        elif netloc.endswith(":443") and scheme == "https":
+            netloc = netloc[:-4]
         path = parsed.path or "/"
-
         if path != "/":
             path = path.rstrip("/")
-
         return parsed._replace(
             scheme=scheme,
             netloc=netloc,
@@ -53,9 +53,7 @@ class WebsiteCrawler:
 
     def is_internal(self, url: str) -> bool:
         """Checks whether a URL belongs to the target domain."""
-
         parsed = urlparse(url)
-
         return (
             parsed.scheme in ("http", "https")
             and parsed.netloc.lower() == self.domain
@@ -63,63 +61,42 @@ class WebsiteCrawler:
 
     def extract_links(self, html: str, current_url: str) -> list[str]:
         """Extracts unique internal links from HTML."""
-
         soup = BeautifulSoup(html, "html.parser")
         links = set()
-
         for tag in soup.find_all("a", href=True):
-            absolute_url = urljoin(current_url, tag["href"])
+            href = tag.get("href")
+            if not href:
+                continue
+            absolute_url = urljoin(current_url, href.strip())
             normalized_url = self.normalize_url(absolute_url)
-
             if self.is_internal(normalized_url):
                 links.add(normalized_url)
-
         return sorted(links)
 
     def crawl(self) -> list[PageResult]:
         """Crawls the website using breadth-first search."""
-
         queue = deque([(self.start_url, 0)])
         results = []
-
         try:
             while queue and len(results) < self.max_pages:
                 current_url, depth = queue.popleft()
-
                 if current_url in self.visited:
                     continue
-
                 if depth > self.max_depth:
                     continue
-
                 self.visited.add(current_url)
-
                 try:
                     response = self.session.get(
                         current_url,
                         timeout=self.timeout,
                         allow_redirects=True,
                     )
-
                     final_url = self.normalize_url(response.url)
-                    self.visited.add(final_url)
-
-                    content_type = response.headers.get(
-                        "Content-Type", ""
-                    ).lower()
-
-                    html = (
-                        response.text
-                        if "text/html" in content_type
-                        else ""
-                    )
-
-                    links = (
-                        self.extract_links(html, final_url)
-                        if html
-                        else []
-                    )
-
+                    if self.is_internal(final_url):
+                        self.visited.add(final_url)
+                    content_type = response.headers.get("Content-Type", "").lower()
+                    html = response.text if "text/html" in content_type else ""
+                    links = self.extract_links(html, final_url) if html else []
                     page = PageResult(
                         url=current_url,
                         status_code=response.status_code,
@@ -129,14 +106,11 @@ class WebsiteCrawler:
                         page_size=len(response.content),
                         links=links,
                     )
-
                     results.append(page)
-
-                    if depth < self.max_depth:
+                    if depth < self.max_depth and self.is_internal(final_url):
                         for link in links:
                             if link not in self.visited:
                                 queue.append((link, depth + 1))
-
                 except requests.RequestException as error:
                     results.append(
                         PageResult(
@@ -144,10 +118,8 @@ class WebsiteCrawler:
                             error=str(error),
                         )
                     )
-
         finally:
             self.session.close()
-
         return results
 
     @staticmethod
