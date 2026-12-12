@@ -55,3 +55,4 @@ class AuditResult:
     network_requests: list[NetworkRequest] = field(default_factory=list)
     lighthouse_results: list[LighthouseResult] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
