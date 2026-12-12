@@ -1,6 +1,5 @@
 
 from playwright.sync_api import sync_playwright
-
 from auditor.models import NetworkRequest
 
 
@@ -10,11 +9,14 @@ class NetworkMonitor:
     def __init__(self, timeout: int = 30000):
         self.timeout = timeout
         self.requests: list[NetworkRequest] = []
+        self.last_error: str | None = None
+        self._request_map = {}
 
     def monitor(self, url: str) -> list[NetworkRequest]:
         """Collects network activity while loading a webpage."""
-
         self.requests = []
+        self._request_map = {}
+        self.last_error = None
 
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
@@ -32,12 +34,21 @@ class NetworkMonitor:
                 try:
                     page.goto(
                         url,
-                        wait_until="networkidle",
+                        wait_until="domcontentloaded",
                         timeout=self.timeout,
                     )
-                except Exception:
-                    # Keep requests collected before navigation timed out.
-                    pass
+
+                    try:
+                        page.wait_for_timeout(min(2000, self.timeout))
+                    except Exception as error:
+                        self.last_error = (
+                            f"Browser page wait failed: {error}"
+                        )
+
+                except Exception as error:
+                    self.last_error = (
+                        f"Browser navigation failed: {error}"
+                    )
 
             finally:
                 browser.close()
@@ -46,53 +57,58 @@ class NetworkMonitor:
 
     def _on_request(self, request):
         """Records a new outgoing request."""
+        request_size = request.headers.get("content-length")
 
-        self.requests.append(
-            NetworkRequest(
-                url=request.url,
-                method=request.method,
-                resource_type=request.resource_type,
-            )
+        network_request = NetworkRequest(
+            url=request.url,
+            method=request.method,
+            resource_type=request.resource_type,
+            request_size=(
+                int(request_size)
+                if request_size and request_size.isdigit()
+                else None
+            ),
         )
+
+        self.requests.append(network_request)
+        self._request_map[request] = network_request
 
     def _on_request_finished(self, request):
         """Updates a request after it finishes."""
+        item = self._request_map.get(request)
 
-        for item in reversed(self.requests):
-            if item.url == request.url and item.status is None:
-                try:
-                    response = request.response()
+        if item is None:
+            return
 
-                    if response:
-                        item.status = response.status
-                        item.content_type = response.headers.get(
-                            "content-type"
-                        )
+        try:
+            response = request.response()
 
-                        size = response.headers.get("content-length")
-                        item.response_size = (
-                            int(size) if size and size.isdigit() else None
-                        )
+            if response:
+                item.status = response.status
+                item.content_type = response.headers.get("content-type")
 
-                    item.duration = self._calculate_duration(request.timing)
+                size = response.headers.get("content-length")
+                item.response_size = (
+                    int(size) if size and size.isdigit() else None
+                )
 
-                except Exception:
-                    pass
+            item.duration = self._calculate_duration(request.timing)
 
-                break
+        except Exception as error:
+            item.error = f"Could not inspect response: {error}"
 
     def _on_request_failed(self, request):
         """Marks requests that failed."""
+        item = self._request_map.get(request)
 
-        for item in reversed(self.requests):
-            if item.url == request.url and item.status is None:
-                item.failed = True
-                item.error = request.failure
-                break
+        if item is None:
+            return
+
+        item.failed = True
+        item.error = request.failure
 
     def _calculate_duration(self, timing):
         """Calculates request duration in seconds."""
-
         end = timing.get("responseEnd")
 
         if end is None or end < 0:
